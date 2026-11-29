@@ -78,6 +78,8 @@ export type StickerResult = {
 const LADDER: readonly (readonly [number, number, number])[] = [
   // A prioridade é manter movimento fluido; reduzimos detalhe/qualidade antes de derrubar o FPS.
   [30, 58, 512], [24, 52, 512], [20, 46, 448], [18, 40, 384], [15, 34, 320], [12, 28, 256], [12, 20, 192],
+  // Reserva de emergência: só usada se os degraus de qualidade normal não couberem no limite.
+  [12, 16, 160], [12, 12, 128], [10, 10, 128], [8, 8, 96], [6, 6, 96],
 ];
 
 function withMetadata(webp: Buffer, meta?: StickerMetadata): Buffer {
@@ -152,7 +154,7 @@ function stepFilter(fit: FitMode, [fps, , detail]: readonly [number, number, num
 
 async function encodeWebp(source: string, output: string, filter: string, quality: number, timeoutMs = 120_000): Promise<number> {
   await ffmpeg(['-loglevel', 'error', '-i', source, '-an', '-vf', filter,
-    '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', String(quality), '-compression_level', '4',
+    '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', String(quality), '-compression_level', '6',
     '-loop', '0', '-f', 'webp', output], timeoutMs);
   return (await stat(output)).size;
 }
@@ -207,7 +209,8 @@ export async function createStaticSticker(input: Buffer, fit: FitMode = 'cortar'
  * Para ser rápido mesmo com vídeos pesados:
  * 1. decodifica o vídeo uma única vez para um intermediário 512 px (e, em paralelo, extrai o áudio);
  * 2. estima o tamanho final de cada degrau de qualidade com amostras curtas, codificadas em paralelo;
- * 3. faz a codificação completa direto no melhor degrau que deve caber (e desce um se não couber).
+ * 3. codifica no melhor degrau estimado e tenta degraus progressivamente mais leves se exceder o limite,
+ *    preservando FPS/qualidade sempre que possível e usando compressão WebP mais eficiente.
  */
 export async function createAnimatedSticker(input: Buffer, options: StickerOptions = {}): Promise<StickerResult> {
   checkInput(input, options.maxInputBytes ?? MAX_INPUT_BYTES);
@@ -235,7 +238,17 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
     // Preserva a taxa original até 30 FPS. Fontes de baixa taxa não são artificialmente aceleradas.
     const baseFps = Math.max(1, Math.min(30, Math.round(info.fps ?? 24)));
     const ladder = LADDER.filter(([fps]) => fps <= baseFps);
-    const qualitySteps = ladder.length ? ladder : [[baseFps, 28, 256] as const, [baseFps, 20, 192] as const];
+    const qualitySteps = [
+      ...(ladder.length ? ladder : [[baseFps, 28, 256] as const, [baseFps, 20, 192] as const]),
+      ...([
+        [Math.min(baseFps, 12), 16, 160],
+        [Math.min(baseFps, 12), 12, 128],
+        [Math.min(baseFps, 10), 10, 128],
+        [Math.min(baseFps, 8), 8, 96],
+        [Math.min(baseFps, 6), 6, 96],
+      ] as const),
+    ].filter((step, index, all) =>
+      all.findIndex(other => other[0] === step[0] && other[1] === step[1] && other[2] === step[2]) === index);
 
     // 1. Intermediário: enquadrado em 512, com timestamps zerados e FPS da origem (até 30).
 
