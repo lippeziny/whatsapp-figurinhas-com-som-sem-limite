@@ -1,0 +1,62 @@
+name: 🐞 Problema
+description: O bot deu erro, não respondeu ou a figurinha saiu errada.
+labels: [problema]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por avisar! Com as respostas abaixo dá para achar o problema bem mais rápido.
+        **Nunca cole aqui o conteúdo da pasta `sessao/` nem do arquivo `.env`.**
+  - type: textarea
+    id: o-que-houve
+    attributes:
+      label: O que aconteceu?
+      description: O que você mandou para o bot, o que esperava e o que veio de volta.
+      placeholder: Mandei um vídeo de 8 s com !som e a figurinha chegou sem som.
+    validations:
+      required: true
+  - type: dropdown
+    id: sistema
+    attributes:
+      label: Onde o bot está rodando?
+      options:
+        - Windows
+        - Linux
+        - macOS
+        - Termux (Android)
+        - Outro (servidor, Docker...)
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: Resultado do comando "status"
+      description: Digite `status` na janela do bot e cole o que aparecer (mostra a versão do bot, do Node e do FFmpeg; não mostra números).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: erro
+    attributes:
+      label: Detalhes do erro
+      description: Se o bot respondeu com "erro XYZ · ref abc123", digite `erros abc123` na janela do bot e cole aqui.
+      render: text
+  - type: dropdown
+    id: som
+    attributes:
+      label: Se o problema é o som, onde ele não toca?
+      options:
+        - Não é sobre o som
+        - Só no celular que é o próprio número do bot
+        - Em outros celulares também
+        - Só no WhatsApp Web / Desktop
+        - Não testei em outro aparelho
+  - type: dropdown
+    id: instalacao
+    attributes:
+      label: Como você instalou?
+      options:
+        - ZIP da página de versões (releases)
+        - git clone
+        - INICIAR-WINDOWS.bat
+        - iniciar-mac-linux.sh / iniciar-termux.sh

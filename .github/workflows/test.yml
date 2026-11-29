@@ -1,0 +1,35 @@
+name: testes
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Instalar FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npm run check
+
+  # Os mesmos testes dentro do Termux (Android): Node.js e FFmpeg dos pacotes do Termux, sem canvas/sharp.
+  termux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testes no Termux
+        run: |
+          docker run --rm -v "$PWD:/projeto:ro" termux/termux-docker:x86_64 bash -c '
+            set -e
+            pkg update -y >/dev/null 2>&1
+            pkg install -y nodejs-lts ffmpeg git >/dev/null 2>&1
+            cp -r /projeto "$HOME/bot" && cd "$HOME/bot"
+            bash iniciar-termux.sh --so-preparar
+            node -v && ffmpeg -hide_banner -version | head -n 1
+            npm test'   # sem typecheck: o TypeScript fica de fora da instalação do Termux (--omit=peer)

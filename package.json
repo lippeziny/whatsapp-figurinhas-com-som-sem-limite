@@ -1,0 +1,61 @@
+{
+  "name": "whatsapp-figurinhas-com-som",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "description": "Bot de WhatsApp que transforma vídeos em figurinhas animadas com som (WhatsApp sound sticker bot).",
+  "license": "MIT",
+  "author": "Gabriel Fonseca Silva",
+  "homepage": "https://github.com/lippeziny/whatsapp-figurinhas-com-som-sem-limite#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lippeziny/whatsapp-figurinhas-com-som-sem-limite.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lippeziny/whatsapp-figurinhas-com-som-sem-limite/issues"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "start": "node scripts/iniciar-bot.mjs",
+    "converter": "tsx src/cli.ts",
+    "bench": "tsx scripts/bench.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test test/*.test.ts",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "@tobyg74/tiktok-api-dl": "1.3.7",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "instagram-url-direct": "2.0.7",
+    "pino": "10.4.0",
+    "qrcode": "1.5.4",
+    "qrcode-terminal": "0.12.0",
+    "tsx": "4.23.15",
+    "youtubei.js": "18.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/qrcode": "1.5.5",
+    "@types/qrcode-terminal": "0.12.2",
+    "typescript": "5.9.3"
+  },
+  "keywords": [
+    "whatsapp",
+    "whatsapp-bot",
+    "figurinha",
+    "figurinhas",
+    "figurinha-com-som",
+    "sticker",
+    "sound-sticker",
+    "audio-sticker",
+    "whatsapp-sticker",
+    "baileys",
+    "ffmpeg",
+    "webp"
+  ],
+  "overrides": {
+    "uuid": "11.1.1"
+  }
+}

@@ -1,0 +1,53 @@
+name: versão
+
+# Publicar uma versão: ajuste "version" no package.json, crie a tag e envie.
+#   git tag v0.2.0 && git push origin v0.2.0
+# Este workflow roda os testes, monta os pacotes e cria a release. É só a partir da release que os
+# bots instalados se atualizam sozinhos (src/updater.ts). Tag com hífen (v0.2.0-beta.1) vira
+# pré-lançamento: fica disponível para baixar, mas os bots não se atualizam para ela.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+*']
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Conferir se a tag bate com o package.json
+        run: |
+          esperado="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$esperado" ]; then
+            echo "::error::A tag é $GITHUB_REF_NAME, mas o package.json diz $esperado."
+            exit 1
+          fi
+      - name: Instalar FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npm run check
+      - name: Montar os pacotes
+        run: |
+          nome=whatsapp-figurinhas-com-som
+          mkdir -p "pacote/$nome"
+          git archive HEAD | tar -x -C "pacote/$nome"
+          # Versão instalada: o atualizador compara este arquivo com a release mais nova.
+          echo "$GITHUB_REF_NAME" > "pacote/$nome/.versao"
+          cd pacote
+          zip -qr "../$nome.zip" "$nome"       # para as pessoas baixarem
+          tar -czf "../$nome.tar.gz" "$nome"   # para a atualização automática dos bots
+      - name: Criar a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          extra=""
+          case "$GITHUB_REF_NAME" in *-*) extra="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" whatsapp-figurinhas-com-som.zip whatsapp-figurinhas-com-som.tar.gz \
+            --verify-tag --generate-notes --title "$GITHUB_REF_NAME" $extra
