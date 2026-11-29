@@ -76,10 +76,8 @@ export type StickerResult = {
  * continua do mesmo tamanho na tela.
  */
 const LADDER: readonly (readonly [number, number, number])[] = [
-  // A prioridade é manter movimento fluido; reduzimos detalhe/qualidade antes de derrubar o FPS.
-  [30, 58, 512], [24, 52, 512], [20, 46, 448], [18, 40, 384], [15, 34, 320], [12, 28, 256], [12, 20, 192],
-  // Reserva de emergência: só usada se os degraus de qualidade normal não couberem no limite.
-  [12, 16, 160], [12, 12, 128], [10, 10, 128], [8, 8, 96], [6, 6, 96],
+  // Prioriza fazer a figurinha caber; reduz FPS, qualidade e resolução progressivamente.
+  [15, 60, 512], [12, 50, 512], [10, 45, 448], [10, 35, 384], [8, 30, 320], [6, 25, 256], [5, 20, 192],
 ];
 
 function withMetadata(webp: Buffer, meta?: StickerMetadata): Buffer {
@@ -154,7 +152,7 @@ function stepFilter(fit: FitMode, [fps, , detail]: readonly [number, number, num
 
 async function encodeWebp(source: string, output: string, filter: string, quality: number, timeoutMs = 120_000): Promise<number> {
   await ffmpeg(['-loglevel', 'error', '-i', source, '-an', '-vf', filter,
-    '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', String(quality), '-compression_level', '6',
+    '-c:v', 'libwebp_anim', '-lossless', '0', '-quality', String(quality), '-compression_level', '4',
     '-loop', '0', '-f', 'webp', output], timeoutMs);
   return (await stat(output)).size;
 }
@@ -207,10 +205,9 @@ export async function createStaticSticker(input: Buffer, fit: FitMode = 'cortar'
  * Vídeo/GIF → figurinha animada; até 10 s/500 KB sem som ou até 60 s/1,3 MB com som.
  *
  * Para ser rápido mesmo com vídeos pesados:
- * 1. decodifica o vídeo uma única vez para um intermediário 512 px (e, em paralelo, extrai o áudio);
- * 2. estima o tamanho final de cada degrau de qualidade com amostras curtas, codificadas em paralelo;
- * 3. codifica no melhor degrau estimado e tenta degraus progressivamente mais leves se exceder o limite,
- *    preservando FPS/qualidade sempre que possível e usando compressão WebP mais eficiente.
+ * 1. decodifica o vídeo uma única vez para um intermediário 512 px;
+ * 2. tenta os degraus de qualidade do mais alto ao mais leve até caber no limite.
+ * O FPS não é prioridade: pode ser reduzido para manter o tamanho aceito pelo WhatsApp.
  */
 export async function createAnimatedSticker(input: Buffer, options: StickerOptions = {}): Promise<StickerResult> {
   checkInput(input, options.maxInputBytes ?? MAX_INPUT_BYTES);
@@ -235,25 +232,14 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
     const seconds = Math.min(wanted, (total ?? start + wanted) - start);
     if (seconds < 0.2) throw new ConversionError('O trecho é curto demais (mínimo 0,2 s).', 'TRECHO');
 
-    // Preserva a taxa original até 30 FPS. Fontes de baixa taxa não são artificialmente aceleradas.
     const baseFps = Math.max(1, Math.min(30, Math.round(info.fps ?? 24)));
-    const ladder = LADDER.filter(([fps]) => fps <= baseFps);
-    const qualitySteps = [
-      ...(ladder.length ? ladder : [[baseFps, 28, 256] as const, [baseFps, 20, 192] as const]),
-      ...([
-        [Math.min(baseFps, 12), 16, 160],
-        [Math.min(baseFps, 12), 12, 128],
-        [Math.min(baseFps, 10), 10, 128],
-        [Math.min(baseFps, 8), 8, 96],
-        [Math.min(baseFps, 6), 6, 96],
-      ] as const),
-    ].filter((step, index, all) =>
-      all.findIndex(other => other[0] === step[0] && other[1] === step[1] && other[2] === step[2]) === index);
+    const qualitySteps = LADDER.filter(([fps]) => fps <= baseFps);
+    if (!qualitySteps.length) qualitySteps.push(LADDER[LADDER.length - 1]!);
 
     // 1. Intermediário: enquadrado em 512, com timestamps zerados e FPS da origem (até 30).
 
     await timed('decodificar', () => ffmpeg(['-loglevel', 'error', ...seekArgs(start), '-t', seconds.toFixed(3), '-i', source,
-      '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', framingFilter(fit, baseFps),
+      '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', framingFilter(fit),
       '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '10', '-pix_fmt', 'yuv444p', base], 120_000)
       .catch((error: unknown) => {
         throw error instanceof ToolError && !/não foi encontrado/.test(error.message)
@@ -262,34 +248,9 @@ export async function createAnimatedSticker(input: Buffer, options: StickerOptio
     const baseInfo = await probe(base);
     const w = baseInfo.width ?? STICKER_SIZE, h = baseInfo.height ?? STICKER_SIZE;
 
-    // 2. Estimativa: amostra de três janelas curtas (começo, meio, fim), ~1,5 s de vídeo.
-    //    Busca binária pelo melhor degrau que deve caber: 2–3 amostras em vez de codificar tudo.
-    let first = 0;
-    if (seconds > 3) {
-      const win = 0.5, mid = seconds / 2 - win / 2, end = seconds - win;
-      // Entre aspas simples as vírgulas fazem parte da expressão, não separam filtros.
-      const select = `select='between(t,0,${win})+between(t,${mid.toFixed(2)},${(mid + win).toFixed(2)})+between(t,${end.toFixed(2)},${seconds.toFixed(2)})',setpts=N/${baseFps}/TB`;
-      const fitsEstimate = async (i: number) => {
-        const size = await encodeWebp(base, join(dir, `amostra-${i}.webp`), stepFilter(fit, qualitySteps[i]!, w, h, select), qualitySteps[i]![1], 60_000);
-        return size * seconds / (3 * win) <= limit * 0.85;
-      };
-      // Duas rodadas de duas amostras em paralelo (7 degraus):
-      //   1ª: degraus 1 e 4. Se o 1 cabe, pronto (vídeos leves param aqui).
-      //   2ª: degraus 2 e 3 (se o 4 cabe) ou 5 e 6 (se não); o 7 é o último recurso.
-      first = await timed('estimar', async () => {
-        let low = 0, high = qualitySteps.length - 1, best = high;
-        while (low <= high) {
-          const mid = Math.floor((low + high) / 2);
-          if (await fitsEstimate(mid)) { best = mid; high = mid - 1; }
-          else low = mid + 1;
-        }
-        return best;
-      });
-    }
-
-    // 3. Codificação final no degrau escolhido; se a estimativa errou, desce um degrau.
+    // Codifica diretamente, tentando os níveis tradicionais até encontrar um que caiba.
     let sticker: Buffer | undefined;
-    for (let i = first; i < qualitySteps.length && !sticker; i++) {
+    for (let i = 0; i < qualitySteps.length && !sticker; i++) {
       const output = join(dir, `final-${i}.webp`), step = qualitySteps[i]!;
       const size = await timed(`codificar (degrau ${i + 1})`, () => encodeWebp(base, output, stepFilter(fit, step, w, h), step[1]));
       if (size <= limit) sticker = withMetadata(await readFile(output), options.meta);
