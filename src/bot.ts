@@ -1109,4 +1109,4 @@ status(false, 'conectando...');
 savedJobs = pending.load();
 for (const job of savedJobs) handled.add(job.id); // se o WhatsApp entregar a mesma mensagem de novo, não faz duas vezes
 await updateAtStartup();
-await connect();
+await connect().catch(error => scheduleReconnect(undefined, error));
