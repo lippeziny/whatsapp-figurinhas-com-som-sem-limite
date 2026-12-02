@@ -1067,6 +1067,26 @@ async function connect(): Promise<void> {
     markOnlineOnConnect: false, syncFullHistory: false,
   });
   socket = current;
+
+  // Baileys 7.0.0-rc14 não confirma stanzas <status> em algumas contas.
+  // O WhatsApp pode então bloquear a fila de mensagens recebidas até a sessão reconectar.
+  // Fazemos o ACK no socket bruto, sem depender de uma versão corrigida da biblioteca.
+  const baileysInternal = current as unknown as {
+    ws?: { on: (event: string, listener: (node: unknown) => void) => void };
+    sendMessageAck?: (node: unknown) => Promise<void>;
+  };
+  if (baileysInternal.ws && baileysInternal.sendMessageAck) {
+    const acknowledgeStatus = baileysInternal.sendMessageAck.bind(current);
+    baileysInternal.ws.on('CB:status', node => {
+      void acknowledgeStatus(node).catch(error => {
+        log.warn('não consegui confirmar uma atualização de status do WhatsApp', technicalText(error));
+      });
+    });
+    log.detail('correção de recebimento Baileys ativa: ACK de stanzas <status>');
+  } else {
+    log.warn('correção de recebimento Baileys indisponível', 'a dependência não expôs o socket interno esperado');
+  }
+
   current.ev.on('creds.update', () => { saveCreds().catch(error => logError('não consegui salvar a sessão do WhatsApp', error, technicalText(error))); });
   current.ev.on('connection.update', ({ connection, lastDisconnect, qr, receivedPendingNotifications }) => {
     if (receivedPendingNotifications === true) {
