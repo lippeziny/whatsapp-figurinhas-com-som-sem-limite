@@ -81,6 +81,7 @@ const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 let socket: WASocket;
 let reconnectAttempt = 0;
 let reconnectTimer: NodeJS.Timeout | undefined;
+let reconnectInProgress = false;
 let updateTimer: NodeJS.Timeout | undefined;
 let stopping = false;
 /** Baixando uma versão nova: pedidos novos esperam o bot reabrir. */
@@ -969,6 +970,9 @@ function showQr(qr: string): void {
 }
 
 async function connect(): Promise<void> {
+  if (stopping || reconnectInProgress) return;
+  reconnectInProgress = true;
+  try {
   await mkdir(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   const current = makeWASocket({ auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
@@ -1009,14 +1013,15 @@ async function connect(): Promise<void> {
         logError(fatal.text, undefined, `erro ${fatal.code} · ref ${entry.ref}`);
         process.exit(1);
       }
-      const delay = status === DisconnectReason.restartRequired ? 500 : Math.min(60_000, 1000 * 2 ** Math.min(reconnectAttempt++, 6));
       online = false;
-      // "restartRequired" é a troca normal de conexão logo depois de escanear o QR: não é queda.
-      if (status !== DisconnectReason.restartRequired)
-        log.warn(`conexão caiu · tentando de novo em ${seconds(delay)}`,
-          reconnectAttempt > 3 ? 'confira a internet; o que chegar nesse tempo será respondido quando voltar' : undefined);
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(() => { connect().catch(error => logError('falha ao reconectar', error, technicalText(error))); }, delay);
+      // Guarda o motivo no arquivo de erros para diagnóstico mesmo sem acesso ao terminal.
+      const detail = lastDisconnect?.error;
+      const entry = errorLog.record(detail ?? new Error(`Conexão encerrada (status ${status ?? 'desconhecido'})`),
+        'conexão', { status, motivo: detail ? technicalText(detail) : 'sem detalhe fornecido pelo WhatsApp' },
+        { code: 'CONEXAO' });
+      log.warn(`conexão caiu · ref ${entry.ref}`,
+        detail ? technicalText(detail) : `status ${status ?? 'desconhecido'}`);
+      scheduleReconnect(status);
     }
   });
   current.ev.on('messages.upsert', ({ messages, type }) => {
@@ -1026,6 +1031,28 @@ async function connect(): Promise<void> {
       onMessage(message).catch(error => reportError(error, 'ler mensagem'));
     }
   });
+  } finally {
+    reconnectInProgress = false;
+  }
+}
+
+/** Agenda uma única tentativa de reconexão; falhas ao criar o socket também entram no ciclo. */
+function scheduleReconnect(status?: number, cause?: unknown): void {
+  if (stopping) return;
+  clearTimeout(reconnectTimer);
+  const delay = status === DisconnectReason.restartRequired
+    ? 500
+    : Math.min(60_000, 1000 * 2 ** Math.min(reconnectAttempt++, 6));
+  if (cause) {
+    const entry = errorLog.record(cause, 'reconexão', undefined, { code: 'RECONEXAO' });
+    log.warn(`não consegui iniciar a conexão · ref ${entry.ref}`, technicalText(cause));
+  }
+  log.warn(`nova tentativa em ${seconds(delay)}`,
+    reconnectAttempt > 3 ? 'o bot continuará tentando; confira a internet e a sessão do WhatsApp' : undefined);
+  reconnectTimer = setTimeout(() => {
+    if (stopping) return;
+    connect().catch(error => scheduleReconnect(undefined, error));
+  }, delay);
 }
 
 async function shutdown(signal: string): Promise<void> {
