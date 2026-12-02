@@ -4,7 +4,8 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { createInterface, type Interface } from 'node:readline';
 import makeWASocket, {
-  DisconnectReason, downloadMediaMessage, jidDecode, normalizeMessageContent, useMultiFileAuthState,
+  DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, fetchLatestWaWebVersion,
+  jidDecode, normalizeMessageContent, useMultiFileAuthState,
   type WAMessage, type WASocket,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
@@ -80,6 +81,12 @@ const LATE_TEXT = 'Desculpe a demora: eu estava fora do ar quando você mandou.'
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 let socket: WASocket;
 let reconnectAttempt = 0;
+/** Revisão do WhatsApp Web usada no próximo socket; atualizada em caso de rejeição 405. */
+type WhatsAppVersion = Awaited<ReturnType<typeof fetchLatestWaWebVersion>>['version'];
+let waVersionCache: { version: WhatsAppVersion; source: string; fetchedAt: number; ttlMs: number } | undefined;
+let forceWaVersionRefresh = false;
+const WA_VERSION_CACHE_MS = 6 * 60 * 60_000;
+const WA_VERSION_LOOKUP_TIMEOUT_MS = 10_000;
 let reconnectTimer: NodeJS.Timeout | undefined;
 let reconnectInProgress = false;
 let updateTimer: NodeJS.Timeout | undefined;
@@ -935,6 +942,74 @@ async function handleErrorsCommand(text: string, message: WAMessage, actor: stri
 
 // ---------------------------------------------------------------- conexão
 
+/**
+ * Dá prazo às consultas externas para que uma falha no GitHub não trave a reconexão.
+ * A consulta direta ao WhatsApp também recebe AbortSignal.timeout.
+ */
+async function promiseWithTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} excedeu ${seconds(timeoutMs)}`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * RC14 pode anunciar uma revisão antiga. Primeiro consulta o sw.js do próprio WhatsApp;
+ * se a consulta falhar, usa a revisão publicada no repositório Baileys e, por último,
+ * a revisão embutida na dependência instalada.
+ */
+async function resolveWhatsAppVersion(): Promise<{ version: WhatsAppVersion; source: string }> {
+  const now = Date.now();
+  if (waVersionCache && now - waVersionCache.fetchedAt < waVersionCache.ttlMs && !forceWaVersionRefresh) {
+    return waVersionCache;
+  }
+  forceWaVersionRefresh = false;
+
+  let bundledVersion: WhatsAppVersion | undefined;
+  try {
+    const live = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(WA_VERSION_LOOKUP_TIMEOUT_MS) });
+    bundledVersion = live.version;
+    if (live.isLatest && live.version.length === 3 && live.version.every(Number.isInteger)) {
+      waVersionCache = {
+        version: live.version, source: 'WhatsApp Web ao vivo', fetchedAt: Date.now(), ttlMs: WA_VERSION_CACHE_MS,
+      };
+      return waVersionCache;
+    }
+    log.warn('não consegui ler a revisão atual do WhatsApp Web', 'tentando a versão publicada pelo Baileys');
+  } catch (error) {
+    log.warn('falha ao consultar a revisão do WhatsApp Web', technicalText(error));
+  }
+
+  try {
+    const published = await promiseWithTimeout(fetchLatestBaileysVersion(), WA_VERSION_LOOKUP_TIMEOUT_MS,
+      'consulta à versão publicada do Baileys');
+    if (published.isLatest && published.version.length === 3 && published.version.every(Number.isInteger)) {
+      waVersionCache = {
+        version: published.version, source: 'Baileys (GitHub)', fetchedAt: Date.now(), ttlMs: 60 * 60_000,
+      };
+      return waVersionCache;
+    }
+    bundledVersion ??= published.version;
+  } catch (error) {
+    log.warn('falha ao consultar a versão publicada do Baileys', technicalText(error));
+  }
+
+  const fallback = (bundledVersion ?? [2, 3000, 0]) as WhatsAppVersion;
+  waVersionCache = {
+    version: fallback, source: 'versão embutida (reserva)', fetchedAt: Date.now(), ttlMs: 30_000,
+  };
+  log.warn('não consegui confirmar uma revisão atual do WhatsApp Web',
+    `usando ${fallback.join('.')} da dependência; essa revisão pode ser recusada pelo WhatsApp`);
+  return waVersionCache;
+}
+
 const pairingAsked = new WeakSet<WASocket>();
 /** Pede ao WhatsApp o código de 8 caracteres para conectar pelo número (uma vez por conexão) e mostra na janela. */
 async function showPairingCode(current: WASocket): Promise<boolean> {
@@ -975,7 +1050,12 @@ async function connect(): Promise<void> {
   try {
   await mkdir(AUTH_DIR, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const current = makeWASocket({ auth: state, logger, markOnlineOnConnect: false, syncFullHistory: false });
+  const waVersion = await resolveWhatsAppVersion();
+  log.detail(`WhatsApp Web: ${waVersion.version.join('.')} · ${waVersion.source}`);
+  const current = makeWASocket({
+    auth: state, logger, version: waVersion.version,
+    markOnlineOnConnect: false, syncFullHistory: false,
+  });
   socket = current;
   current.ev.on('creds.update', () => { saveCreds().catch(error => logError('não consegui salvar a sessão do WhatsApp', error, technicalText(error))); });
   current.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
@@ -1027,6 +1107,9 @@ async function connect(): Promise<void> {
           statusCode: disconnect?.output?.statusCode,
           payload: disconnect?.output?.payload?.message ?? disconnect?.output?.payload?.error,
           dataReason: disconnect?.data?.reason ?? disconnect?.data?.message,
+          dataLocation: (disconnect?.data as { location?: string } | undefined)?.location,
+          versaoWhatsAppWeb: waVersionCache?.version.join('.'),
+          origemVersaoWhatsAppWeb: waVersionCache?.source,
           motivo: reason,
         }, { code: 'CONEXAO' });
       log.warn(`conexão caiu · ref ${entry.ref}`,
@@ -1034,6 +1117,11 @@ async function connect(): Promise<void> {
       // Mostra a origem técnica da queda mesmo sem DEBUG, para diagnóstico quando o bot está reconectando.
       if (detail instanceof Error && detail.stack)
         log.detail(detail.stack.split('\\n').slice(0, 5).map(line => line.trim()).join(' · '));
+      if (status === 405) {
+        forceWaVersionRefresh = true;
+        log.warn('WhatsApp recusou a revisão do cliente (405)',
+          'vou consultar novamente a versão Web antes da próxima conexão');
+      }
       scheduleReconnect(status);
     }
   });
@@ -1055,7 +1143,9 @@ function scheduleReconnect(status?: number, cause?: unknown): void {
   clearTimeout(reconnectTimer);
   const delay = status === DisconnectReason.restartRequired
     ? 500
-    : Math.min(60_000, 1000 * 2 ** Math.min(reconnectAttempt++, 6));
+    : status === 405
+      ? 15_000
+      : Math.min(60_000, 1000 * 2 ** Math.min(reconnectAttempt++, 6));
   if (cause) {
     const entry = errorLog.record(cause, 'reconexão', undefined, { code: 'RECONEXAO' });
     log.warn(`não consegui iniciar a conexão · ref ${entry.ref}`, technicalText(cause));
