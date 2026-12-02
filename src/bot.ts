@@ -117,7 +117,7 @@ const groupLimiter = new RateLimiter(GROUP_PER_MINUTE, 60_000);
 const noticeLimiter = new RateLimiter(1, 2 * 60_000);
 
 /** Conversas temporárias para escolher como processar vídeos longos. */
-type StickerPrompt = { command: 'som' | 'figurinha'; message: WAMessage; text: string; expiresAt: number };
+type StickerPrompt = { command: 'som' | 'figurinha'; message: WAMessage; text: string; promptMessageId?: string; expiresAt: number };
 const stickerPrompts = new Map<string, StickerPrompt>();
 const stickerPromptKey = (message: WAMessage) => `${message.key.remoteJid}|${personOf(message)}`;
 const STICKER_PROMPT_TTL_MS = 10 * 60_000;
@@ -596,14 +596,17 @@ async function askStickerDuration(message: WAMessage, command: 'som' | 'figurinh
   });
   const maxSeconds = command === 'som' ? MAX_SOUND_SECONDS : MAX_SECONDS;
   const durationLine = duration ? `O vídeo tem *${formatTime(duration)}*.\n\n` : '';
-  await reply(message,
-    `🎬 Quanto do vídeo você quer transformar?\n\n` +
+  const promptText =
+    `🎬 *ESCOLHA O TRECHO DO VÍDEO*\\n\\n` +
     durationLine +
-    `• *todo* — vídeo inteiro, enviado em sequência se passar de ${maxSeconds}s\n` +
-    `• *máximo* — uma figurinha com até ${maxSeconds}s a partir do início\n` +
-    `• Informe uma duração: *30s*\n` +
-    `• Ou um intervalo: *0-0:54* ou *1:24-2:00*\n\n` +
-    `Responda com uma dessas opções. Digite *cancelar* para desistir.`);
+    `*1. Vídeo completo*\\nTodo o vídeo, dividido em figurinhas de até ${maxSeconds}s.\\n\\n` +
+    `*2. Uma figurinha*\\nAté ${maxSeconds}s, começando do início.\\n\\n` +
+    `*3. Trecho personalizado*\\nDuração: *30s*\\nIntervalo: *0-0:54* ou *1:24-2:00*.\\n\\n` +
+    `↩️ *Responda diretamente a esta mensagem* com a opção desejada.\\n` +
+    `Para cancelar, responda: *cancelar*.`;
+  const sentPrompt = await send(message.key.remoteJid!, { text: promptText }, { quoted: message });
+  const savedPrompt = stickerPrompts.get(stickerPromptKey(message));
+  if (savedPrompt) savedPrompt.promptMessageId = sentPrompt?.key.id;
   void react(message, '❔');
 }
 
@@ -613,6 +616,12 @@ async function handleStickerPromptReply(message: WAMessage, text: string): Promi
   const flow = stickerPrompts.get(key);
   if (!flow) return false;
   if (Date.now() > flow.expiresAt) { stickerPrompts.delete(key); return false; }
+  // Só aceita resposta citando a pergunta exata do bot. Mensagens soltas, tutoriais,
+  // conversas e exemplos não podem ser confundidos com a escolha do trecho.
+  const content = normalizeMessageContent(message.message);
+  const context = content?.extendedTextMessage?.contextInfo ?? content?.imageMessage?.contextInfo
+    ?? content?.videoMessage?.contextInfo ?? content?.documentMessage?.contextInfo;
+  if (!flow.promptMessageId || context?.stanzaId !== flow.promptMessageId) return false;
   const answer = text.trim().toLowerCase().replace(/[.!?]/g, '');
   if (['cancelar', 'cancela', 'sair'].includes(answer)) {
     stickerPrompts.delete(key);
@@ -638,7 +647,7 @@ async function handleStickerPromptReply(message: WAMessage, text: string): Promi
   const description = fullVideo ? 'o vídeo inteiro' : clip && 'seconds' in clip && clip.seconds !== undefined
     ? `${formatTime(clip.seconds)} a partir de ${formatTime(clip.start)}`
     : 'o trecho solicitado';
-  await reply(message, `✅ Certo! Vou preparar ${description}.`);
+  await reply(message, `✅ *Opção recebida*\nVou preparar ${description}.`);
   return true;
 }
 
