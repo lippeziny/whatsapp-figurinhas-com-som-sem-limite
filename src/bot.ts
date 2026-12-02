@@ -1016,11 +1016,24 @@ async function connect(): Promise<void> {
       online = false;
       // Guarda o motivo no arquivo de erros para diagnóstico mesmo sem acesso ao terminal.
       const detail = lastDisconnect?.error;
+      const disconnect = detail as (Error & {
+        output?: { statusCode?: number; payload?: { message?: string; error?: string } };
+        data?: { reason?: string; message?: string };
+      }) | undefined;
+      const reason = detail ? technicalText(detail) : 'sem detalhe fornecido pelo WhatsApp';
       const entry = errorLog.record(detail ?? new Error(`Conexão encerrada (status ${status ?? 'desconhecido'})`),
-        'conexão', { status, motivo: detail ? technicalText(detail) : 'sem detalhe fornecido pelo WhatsApp' },
-        { code: 'CONEXAO' });
+        'conexão', {
+          status,
+          statusCode: disconnect?.output?.statusCode,
+          payload: disconnect?.output?.payload?.message ?? disconnect?.output?.payload?.error,
+          dataReason: disconnect?.data?.reason ?? disconnect?.data?.message,
+          motivo: reason,
+        }, { code: 'CONEXAO' });
       log.warn(`conexão caiu · ref ${entry.ref}`,
-        detail ? technicalText(detail) : `status ${status ?? 'desconhecido'}`);
+        `status ${status ?? 'desconhecido'} · ${reason}`);
+      // Mostra a origem técnica da queda mesmo sem DEBUG, para diagnóstico quando o bot está reconectando.
+      if (detail instanceof Error && detail.stack)
+        log.detail(detail.stack.split('\\n').slice(0, 5).map(line => line.trim()).join(' · '));
       scheduleReconnect(status);
     }
   });
