@@ -876,11 +876,21 @@ async function onMessage(message: WAMessage): Promise<void> {
   if (!message.message || message.key.remoteJid === 'status@broadcast') return;
   const sentAt = Number(message.messageTimestamp ?? 0) * 1000;
   // Ao voltar de uma queda, responde o que chegou nas últimas horas (MAX_MESSAGE_AGE_MINUTES); o resto é velho demais.
-  if (sentAt && Date.now() - sentAt > MAX_AGE_MINUTES * 60_000) return;
+  if (sentAt && Date.now() - sentAt > MAX_AGE_MINUTES * 60_000) {
+    log.info('mensagem antiga ignorada', `idade acima de ${MAX_AGE_MINUTES} minutos · tipo de entrega recuperada`);
+    return;
+  }
   const text = messageText(normalizeMessageContent(message.message));
   const command = parseCommand(text);
-  if (!firstTime(message)) return;
-  if (!(await allowed(message))) return;
+  if (!firstTime(message)) {
+    if (DEBUG) log.debug('mensagem repetida ignorada');
+    return;
+  }
+  if (!(await allowed(message))) {
+    log.warn('mensagem ignorada pelo filtro ALLOWED_NUMBERS',
+      'confira se o número que enviou está autorizado no arquivo .env');
+    return;
+  }
   if (!command) { await handleStickerPromptReply(message, text); return; }
   const actor = await who(message);
   const name = commandName(command);
@@ -1058,7 +1068,10 @@ async function connect(): Promise<void> {
   });
   socket = current;
   current.ev.on('creds.update', () => { saveCreds().catch(error => logError('não consegui salvar a sessão do WhatsApp', error, technicalText(error))); });
-  current.ev.on('connection.update', ({ connection, lastDisconnect, qr }) => {
+  current.ev.on('connection.update', ({ connection, lastDisconnect, qr, receivedPendingNotifications }) => {
+    if (receivedPendingNotifications === true) {
+      log.ok('WhatsApp concluiu a entrega das notificações pendentes');
+    }
     if (qr) {
       if (PAIRING_NUMBER) void showPairingCode(current).then(shown => { if (!shown && socket === current) showQr(qr); });
       else showQr(qr);
@@ -1125,10 +1138,20 @@ async function connect(): Promise<void> {
       scheduleReconnect(status);
     }
   });
-  current.ev.on('messages.upsert', ({ messages, type }) => {
+  current.ev.on('messages.upsert', ({ messages, type, requestId }) => {
+    const incoming = messages.filter(message =>
+      !message.key.fromMe && message.key.remoteJid !== 'status@broadcast'
+    );
+    if (incoming.length) {
+      log.info(`WhatsApp entregou ${incoming.length} mensagem(ns) · evento ${type}` +
+        `${requestId ? ' · reenvio solicitado' : ''}`);
+    }
     for (const message of messages) {
       if (DEBUG) logArrival(type, message);
-      if (type !== 'notify' && type !== 'append') continue;
+      if (type !== 'notify' && type !== 'append') {
+        log.warn('evento de mensagem ignorado', `tipo inesperado: ${String(type)}`);
+        continue;
+      }
       onMessage(message).catch(error => reportError(error, 'ler mensagem'));
     }
   });
