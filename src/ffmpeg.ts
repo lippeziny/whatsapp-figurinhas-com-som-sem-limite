@@ -57,7 +57,7 @@ export async function withTempDir<T>(work: (dir: string) => Promise<T>): Promise
   finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); }
 }
 
-export type MediaInfo = { hasVideo: boolean; hasAudio: boolean; durationSec?: number; width?: number; height?: number; fps?: number };
+export type MediaInfo = { hasVideo: boolean; hasAudio: boolean; audioStreamIndex?: number; durationSec?: number; width?: number; height?: number; fps?: number };
 
 export async function probe(path: string): Promise<MediaInfo> {
   let out: string;
@@ -69,16 +69,20 @@ export async function probe(path: string): Promise<MediaInfo> {
     throw new ConversionError('Não consegui ler esse arquivo. Ele pode estar corrompido ou num formato não suportado.', 'ARQUIVO-ILEGIVEL');
   }
   const data = JSON.parse(out) as {
-    streams?: { codec_type?: string; width?: number; height?: number; avg_frame_rate?: string }[];
+    streams?: { index?: number; codec_type?: string; width?: number; height?: number; avg_frame_rate?: string; disposition?: { default?: number } }[];
     format?: { duration?: string };
   };
   const video = data.streams?.find(s => s.codec_type === 'video');
+  const audioStreams = (data.streams ?? []).filter(s => s.codec_type === 'audio');
+  // Em arquivos com mais de uma faixa (comum em edições/exportações), prioriza a faixa marcada como padrão.
+  const audioStream = audioStreams.find(s => s.disposition?.default === 1) ?? audioStreams[0];
   const duration = Number(data.format?.duration);
   const [num, den] = (video?.avg_frame_rate ?? '').split('/').map(Number);
   const fps = num && den ? num / den : undefined;
   return {
     hasVideo: !!video,
-    hasAudio: !!data.streams?.some(s => s.codec_type === 'audio'),
+    hasAudio: !!audioStream,
+    audioStreamIndex: audioStream?.index,
     durationSec: Number.isFinite(duration) && duration > 0 ? duration : undefined,
     width: video?.width,
     height: video?.height,
