@@ -368,9 +368,14 @@ async function handle(job: PendingJob): Promise<void> {
   const actor = await who(message);
   const name = commandName(command);
 
-  // Modo todo processa o arquivo completo; no modo normal, mantém trecho e ?t= do YouTube.
-  const fullVideo = parseFullVideo(text);
-  const parsedClip = fullVideo ? undefined : parseClip(text) as Exclude<ReturnType<typeof parseClip>, { error: string }>;
+  // Vídeo enviado com !som, sem tempo definido: processa automaticamente o arquivo inteiro em blocos de até 60 s.
+  // Links continuam perguntando o trecho quando a pessoa não informa uma duração.
+  const explicitFullVideo = parseFullVideo(text);
+  const requestedClip = parseClip(text);
+  const fullVideo = explicitFullVideo ?? (command === 'som' && media?.kind === 'video' && !media.gif && !requestedClip
+    ? { secondsPerSticker: MAX_SOUND_SECONDS }
+    : undefined);
+  const parsedClip = fullVideo ? undefined : requestedClip as Exclude<ReturnType<typeof parseClip>, { error: string }>;
   const linkStart = !fullVideo && link?.platform === 'youtube' ? youtubeStart(link.url) : undefined;
   const clip = parsedClip ?? (linkStart ? { start: linkStart } : undefined);
   const clipSeconds = clipLength(command, !!media, clip?.seconds);
