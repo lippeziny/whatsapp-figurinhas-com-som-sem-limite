@@ -68,6 +68,32 @@ test('vídeo longo é cortado em 10 s', async () => {
   assert.ok(result.durationMs <= 10_050 && result.durationMs > 9_500, `duração ${result.durationMs}`);
 });
 
+test('usa a faixa de áudio marcada como padrão quando o vídeo tem várias faixas', async () => {
+  const video = await withTempDir(async dir => {
+    const out = join(dir, 'multifaixa.mp4');
+    const { ffmpeg } = await import('../src/ffmpeg.js');
+    await ffmpeg(['-v', 'error',
+      '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=12:duration=3',
+      '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=3',
+      '-f', 'lavfi', '-i', 'sine=frequency=660:sample_rate=44100:duration=3',
+      '-map', '0:v:0', '-map', '1:a:0', '-map', '2:a:0',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+      '-disposition:a:0', '0', '-disposition:a:1', 'default', out]);
+    const { readFile } = await import('node:fs/promises');
+    return readFile(out);
+  });
+  const info = await probe(await withTempDir(async dir => {
+    const path = join(dir, 'multifaixa.mp4');
+    await writeFile(path, video);
+    return path;
+  }));
+  assert.equal(info.hasAudio, true);
+  assert.equal(info.audioStreamIndex, 2);
+  const result = await createAnimatedSticker(video, { withAudio: true });
+  assert.equal(result.audioSilent, false);
+  assert.ok(result.audio);
+});
+
 test('mantém FPS fluido e alinha o áudio à duração real do WebP', async () => {
   const result = await createAnimatedSticker(await syntheticVideo(4, true, 160), { withAudio: true });
   assert.ok(result.audio, String(result.audioError));
