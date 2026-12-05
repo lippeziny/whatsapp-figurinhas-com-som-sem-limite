@@ -82,11 +82,11 @@ test('usa a faixa de áudio marcada como padrão quando o vídeo tem várias fai
     const { readFile } = await import('node:fs/promises');
     return readFile(out);
   });
-  const info = await probe(await withTempDir(async dir => {
+  const info = await withTempDir(async dir => {
     const path = join(dir, 'multifaixa.mp4');
     await writeFile(path, video);
-    return path;
-  }));
+    return probe(path);
+  });
   assert.equal(info.hasAudio, true);
   assert.equal(info.audioStreamIndex, 2);
   const result = await createAnimatedSticker(video, { withAudio: true });
