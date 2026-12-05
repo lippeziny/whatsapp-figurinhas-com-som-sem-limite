@@ -63,7 +63,7 @@ export async function probe(path: string): Promise<MediaInfo> {
   let out: string;
   try {
     out = (await runFull(FFPROBE, ['-v', 'error', '-show_entries',
-      'format=duration:stream=codec_type,width,height,avg_frame_rate', '-of', 'json', path], 20_000)).stdout;
+      'format=duration:stream=index,codec_type,width,height,avg_frame_rate:stream_disposition=default', '-of', 'json', path], 20_000)).stdout;
   } catch (error) {
     if (error instanceof ToolError && /não foi encontrado/.test(error.message)) throw error;
     throw new ConversionError('Não consegui ler esse arquivo. Ele pode estar corrompido ou num formato não suportado.', 'ARQUIVO-ILEGIVEL');
